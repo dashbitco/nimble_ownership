@@ -576,6 +576,31 @@ defmodule NimbleOwnershipTest do
       assert :error = NimbleOwnership.fetch_owner(@server, [child_pid1], key)
       assert {:ok, ^owner_pid} = NimbleOwnership.fetch_owner(@server, [child_pid2], key)
     end
+
+    # A shared owner may exit while its :DOWN message has not been processed by
+    # the server yet. To force this, we suspend the server and have the shared
+    # owner send a call (which times out) right before it exits. Both the call
+    # and the :DOWN come from the shared owner, so the call is processed first.
+    test "goes back to private mode if the shared owner is dead before its :DOWN is processed",
+         %{key: key} do
+      test_pid = self()
+
+      {shared_owner, monitor_ref} =
+        spawn_monitor(fn ->
+          receive do
+            :go ->
+              NimbleOwnership.get_and_update(@server, test_pid, key, &{&1, %{}}, 1)
+          end
+        end)
+
+      :ok = NimbleOwnership.set_mode_to_shared(@server, shared_owner)
+      :sys.suspend(@server)
+      send(shared_owner, :go)
+      assert_receive {:DOWN, ^monitor_ref, _, _, {:timeout, _}}
+      :sys.resume(@server)
+
+      assert NimbleOwnership.fetch_owner(@server, [test_pid], key) == {:ok, test_pid}
+    end
   end
 
   describe "set_owner_to_manual_cleanup/2" do
