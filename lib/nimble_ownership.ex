@@ -416,22 +416,24 @@ defmodule NimbleOwnership do
   end
 
   @impl true
-  def handle_call(call, from, state)
+  def handle_call(call, from, state) do
+    do_handle_call(call, from, maybe_reset_shared_mode(state))
+  end
 
-  def handle_call(
-        {:allow, _pid_with_access, _pid_to_allow, key},
-        _from,
-        %__MODULE__{mode: {:shared, _shared_owner}} = state
-      ) do
+  defp do_handle_call(
+         {:allow, _pid_with_access, _pid_to_allow, key},
+         _from,
+         %__MODULE__{mode: {:shared, _shared_owner}} = state
+       ) do
     error = %Error{key: key, reason: :cant_allow_in_shared_mode}
     {:reply, {:error, error}, state}
   end
 
-  def handle_call(
-        {:allow, pid_with_access, pid_to_allow, key},
-        _from,
-        %__MODULE__{mode: :private} = state
-      ) do
+  defp do_handle_call(
+         {:allow, pid_with_access, pid_to_allow, key},
+         _from,
+         %__MODULE__{mode: :private} = state
+       ) do
     if state.owners[pid_to_allow][key] do
       error = %Error{key: key, reason: :already_an_owner}
       throw({:reply, {:error, error}, state})
@@ -470,7 +472,7 @@ defmodule NimbleOwnership do
     end
   end
 
-  def handle_call({:get_and_update, owner_pid, key, fun}, _from, %__MODULE__{} = state) do
+  defp do_handle_call({:get_and_update, owner_pid, key, fun}, _from, %__MODULE__{} = state) do
     case state.mode do
       {:shared, shared_owner_pid} when shared_owner_pid != owner_pid ->
         error = %Error{key: key, reason: {:not_shared_owner, shared_owner_pid}}
@@ -513,15 +515,15 @@ defmodule NimbleOwnership do
     end
   end
 
-  def handle_call(
-        {:fetch_owner, _callers, _key},
-        _from,
-        %__MODULE__{mode: {:shared, shared_owner_pid}} = state
-      ) do
+  defp do_handle_call(
+         {:fetch_owner, _callers, _key},
+         _from,
+         %__MODULE__{mode: {:shared, shared_owner_pid}} = state
+       ) do
     {:reply, {:shared_owner, shared_owner_pid}, state}
   end
 
-  def handle_call({:fetch_owner, callers, key}, _from, %__MODULE__{mode: :private} = state) do
+  defp do_handle_call({:fetch_owner, callers, key}, _from, %__MODULE__{mode: :private} = state) do
     {owner, state} =
       case fetch_owner_once(state, callers, key) do
         nil ->
@@ -539,25 +541,25 @@ defmodule NimbleOwnership do
     end
   end
 
-  def handle_call({:get_owned, owner_pid, default}, _from, %__MODULE__{} = state) do
+  defp do_handle_call({:get_owned, owner_pid, default}, _from, %__MODULE__{} = state) do
     {:reply, state.owners[owner_pid] || default, state}
   end
 
-  def handle_call({:set_mode, {:shared, shared_owner_pid}}, _from, %__MODULE__{} = state) do
+  defp do_handle_call({:set_mode, {:shared, shared_owner_pid}}, _from, %__MODULE__{} = state) do
     state = maybe_monitor_pid(state, shared_owner_pid)
     state = %{state | mode: {:shared, shared_owner_pid}}
     {:reply, :ok, state}
   end
 
-  def handle_call({:set_mode, :private}, _from, %__MODULE__{} = state) do
+  defp do_handle_call({:set_mode, :private}, _from, %__MODULE__{} = state) do
     {:reply, :ok, %__MODULE__{state | mode: :private}}
   end
 
-  def handle_call({:set_owner_to_manual_cleanup, owner_pid}, _from, %__MODULE__{} = state) do
+  defp do_handle_call({:set_owner_to_manual_cleanup, owner_pid}, _from, %__MODULE__{} = state) do
     {:reply, :ok, put_in(state.owner_cleanup[owner_pid], :manual)}
   end
 
-  def handle_call({:cleanup_owner, pid}, _from, %__MODULE__{} = state) do
+  defp do_handle_call({:cleanup_owner, pid}, _from, %__MODULE__{} = state) do
     {:reply, :ok, pop_owner_and_clean_up_allowances(state, pid)}
   end
 
@@ -590,6 +592,18 @@ defmodule NimbleOwnership do
   end
 
   ## Helpers
+
+  # The shared owner may have terminated without us having processed its :DOWN
+  # message yet (for example, ExUnit starts the next test as soon as the previous
+  # test process reports its result, which can be before it finishes exiting).
+  # In that case we go back to private mode right away, as if the :DOWN had been
+  # processed.
+  defp maybe_reset_shared_mode(%__MODULE__{mode: {:shared, pid}} = state)
+       when node(pid) == node() do
+    if Process.alive?(pid), do: state, else: %__MODULE__{state | mode: :private}
+  end
+
+  defp maybe_reset_shared_mode(state), do: state
 
   defp pop_owner_and_clean_up_allowances(%__MODULE__{} = state, target_pid) do
     {_, state} = pop_in(state.owners[target_pid])
