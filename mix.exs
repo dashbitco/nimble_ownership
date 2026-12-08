@@ -1,7 +1,7 @@
 defmodule NimbleOwnership.MixProject do
   use Mix.Project
 
-  @version "1.0.2"
+  @version "1.0.3"
   @repo "https://github.com/dashbitco/nimble_ownership"
 
   def project do

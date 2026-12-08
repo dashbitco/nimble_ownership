@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.0.3
+
+  * Do not wait for DOWN messages to reset modes
+
 ## v1.0.2
 
   * Fix compilation warnings on Elixir 1.19. Zero functional changes for users of this library.
